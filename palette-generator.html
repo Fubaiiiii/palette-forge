@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Palette Forge — Open Source Color Palette Generator</title>
+<style>
+  :root { --ink:#14161c; --paper:#f6f4ef; --line:#e2ded2; --accent:#6c5ce7; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:"Segoe UI",system-ui,-apple-system,sans-serif; background:var(--paper); color:var(--ink); min-height:100vh; display:flex; flex-direction:column; }
+  header { padding:22px 28px 10px; display:flex; flex-wrap:wrap; gap:14px; align-items:baseline; justify-content:space-between; }
+  h1 { font-size:24px; letter-spacing:.5px; }
+  h1 span { color:var(--accent); }
+  .sub { color:#6b6f7a; font-size:13px; }
+  .controls { display:flex; flex-wrap:wrap; gap:8px; padding:10px 28px 16px; align-items:center; }
+  select, button { font:inherit; font-size:14px; border:1px solid var(--line); background:#fff; border-radius:9px; padding:8px 14px; cursor:pointer; }
+  button.primary { background:var(--ink); color:#fff; border-color:var(--ink); }
+  button:hover { filter:brightness(.96); }
+  .hint { font-size:12px; color:#8a8e99; margin-left:auto; }
+  .palette { flex:1; display:flex; min-height:52vh; }
+  .swatch { flex:1; position:relative; display:flex; flex-direction:column; justify-content:flex-end; padding:18px 14px; cursor:pointer; transition:flex .25s ease; overflow:hidden; }
+  .swatch:hover { flex:1.15; }
+  .hex { font-family:ui-monospace,Consolas,monospace; font-size:19px; font-weight:700; letter-spacing:.5px; }
+  .name { font-size:12px; opacity:.75; margin-top:2px; }
+  .tools { position:absolute; top:12px; right:10px; display:flex; gap:6px; opacity:0; transition:opacity .15s; }
+  .swatch:hover .tools { opacity:1; }
+  .tools button { padding:5px 9px; font-size:12px; border-radius:7px; background:rgba(255,255,255,.85); }
+  .locked .tools { opacity:1; }
+  .export { padding:16px 28px 24px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  textarea { width:100%; height:86px; font-family:ui-monospace,Consolas,monospace; font-size:12px; border:1px solid var(--line); border-radius:9px; padding:10px; background:#fff; resize:vertical; }
+  .toast { position:fixed; bottom:22px; left:50%; transform:translateX(-50%) translateY(20px); background:var(--ink); color:#fff; padding:9px 18px; border-radius:99px; font-size:13px; opacity:0; transition:.25s; pointer-events:none; }
+  .toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+  footer { padding:0 28px 18px; font-size:12px; color:#8a8e99; }
+  @media (max-width:640px){ .palette{flex-direction:column;} .swatch{min-height:96px;} }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Palette <span>Forge</span></h1>
+    <div class="sub">An open-source color palette generator — built for MLH Global Hack Week: Open Source Week 2026</div>
+  </div>
+</header>
+
+<div class="controls">
+  <label>Harmony
+    <select id="harmony">
+      <option value="analogous">Analogous</option>
+      <option value="complementary">Complementary</option>
+      <option value="triadic">Triadic</option>
+      <option value="split">Split complementary</option>
+      <option value="mono">Monochromatic</option>
+      <option value="random">Random</option>
+    </select>
+  </label>
+  <label>Colors
+    <select id="count"><option>3</option><option>4</option><option selected>5</option><option>6</option><option>7</option></select>
+  </label>
+  <button class="primary" id="gen">Generate</button>
+  <button id="undo">Undo</button>
+  <span class="hint">Press <b>Space</b> to regenerate · click a color to copy · 🔒 locks a color</span>
+</div>
+
+<div class="palette" id="palette"></div>
+
+<div class="export">
+  <button data-exp="css">Copy CSS variables</button>
+  <button data-exp="json">Copy JSON</button>
+  <button data-exp="tailwind">Copy Tailwind</button>
+  <textarea id="out" readonly placeholder="Export output appears here…"></textarea>
+</div>
+
+<footer>MIT licensed · No tracking, no build step — one HTML file. Colors are generated locally in your browser.</footer>
+<div class="toast" id="toast">Copied</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let state = { colors: [], history: [] };
+
+function hslToHex(h, s, l) {
+  s /= 100; l /= 100;
+  const k = n => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const to = x => Math.round(255 * x).toString(16).padStart(2, "0");
+  return ("#" + to(f(0)) + to(f(8)) + to(f(4))).toUpperCase();
+}
+function luminance(hex) {
+  const c = [1,3,5].map(i => parseInt(hex.substr(i,2),16)/255).map(v => v<=.03928 ? v/12.92 : Math.pow((v+.055)/1.055,2.4));
+  return .2126*c[0] + .7152*c[1] + .0722*c[2];
+}
+const rnd = (a,b) => a + Math.random()*(b-a);
+
+function generate() {
+  const mode = $("#harmony").value, n = +$("#count").value;
+  const base = rnd(0,360);
+  const offsets = {
+    analogous: i => i * rnd(18,30),
+    complementary: i => (i%2)*180 + rnd(-14,14),
+    triadic: i => (i%3)*120 + rnd(-12,12),
+    split: i => [0,150,210][i%3] + rnd(-10,10),
+    mono: () => rnd(-6,6),
+    random: () => rnd(0,360)
+  }[mode];
+  const next = [];
+  for (let i=0;i<n;i++) {
+    const prev = state.colors[i];
+    if (prev && prev.locked) { next.push(prev); continue; }
+    const h = ((base + offsets(i)) % 360 + 360) % 360;
+    const s = mode==="mono" ? rnd(35,70) : rnd(45,85);
+    const l = mode==="mono" ? 25 + i*(55/Math.max(n-1,1)) : rnd(38,68);
+    next.push({ hex: hslToHex(h,s,l), locked:false });
+  }
+  state.history.push(state.colors);
+  if (state.history.length > 30) state.history.shift();
+  state.colors = next;
+  render();
+}
+
+function render() {
+  const el = $("#palette"); el.innerHTML = "";
+  state.colors.forEach((c,i) => {
+    const d = document.createElement("div");
+    d.className = "swatch" + (c.locked ? " locked" : "");
+    d.style.background = c.hex;
+    const dark = luminance(c.hex) < .35;
+    d.style.color = dark ? "#fff" : "#14161c";
+    d.innerHTML = `<div class="tools">
+        <button data-act="lock">${c.locked ? "🔒" : "🔓"}</button>
+        <button data-act="copy">Copy</button>
+      </div>
+      <div class="hex">${c.hex}</div>
+      <div class="name">${dark ? "Dark" : "Light"} · click to copy</div>`;
+    d.addEventListener("click", e => {
+      const act = e.target.dataset.act;
+      if (act === "lock") { c.locked = !c.locked; render(); return; }
+      copy(c.hex);
+    });
+    el.appendChild(d);
+  });
+  exportOut("css");
+}
+
+function copy(text) {
+  navigator.clipboard.writeText(text).then(() => toast("Copied " + text.split("\n")[0].slice(0,40)));
+}
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 1400);
+}
+function exportOut(kind) {
+  const cs = state.colors.map(c => c.hex);
+  let out = "";
+  if (kind === "css") out = ":root {\n" + cs.map((h,i)=>`  --color-${i+1}: ${h};`).join("\n") + "\n}";
+  if (kind === "json") out = JSON.stringify(cs, null, 2);
+  if (kind === "tailwind") out = "colors: {\n" + cs.map((h,i)=>`  brand${i+1}: '${h}',`).join("\n") + "\n}";
+  $("#out").value = out;
+  return out;
+}
+
+$("#gen").onclick = generate;
+$("#undo").onclick = () => { if (state.history.length) { state.colors = state.history.pop(); render(); } };
+$("#harmony").onchange = generate;
+$("#count").onchange = generate;
+document.querySelectorAll("[data-exp]").forEach(b => b.onclick = () => copy(exportOut(b.dataset.exp)));
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); generate(); }
+});
+
+generate();
+</script>
+</body>
+</html>
